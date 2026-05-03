@@ -81,10 +81,16 @@ def upsert_many(
         f"ON CONFLICT ({conflict_sql}) {conflict_action}"
     )
 
+    # execute_values는 내부적으로 page_size 단위로 쪼개 보내지만 cursor.rowcount는
+    # 마지막 배치 결과만 반영함 → 직접 배치를 돌려서 누적 카운트.
+    total = 0
     with get_conn() as conn:
         with conn.cursor() as cur:
-            psycopg2.extras.execute_values(cur, sql, rows, page_size=page_size)
-            return cur.rowcount
+            for i in range(0, len(rows), page_size):
+                batch = rows[i:i + page_size]
+                psycopg2.extras.execute_values(cur, sql, batch)
+                total += cur.rowcount
+    return total
 
 
 # ─────────────────────────────────────────────────────

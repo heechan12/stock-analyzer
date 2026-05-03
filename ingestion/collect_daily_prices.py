@@ -42,37 +42,53 @@ def fetch_kospi_daily(start: date, end: date) -> list[tuple]:
     rows: list[tuple] = []
 
     for i, (ticker, sid) in enumerate(id_map.items(), 1):
+        # 1) OHLCV — 핵심. 실패하면 이 종목은 스킵
         try:
             ohlcv = krx.get_market_ohlcv(start_str, end_str, ticker)
-            cap = krx.get_market_cap(start_str, end_str, ticker)
-            fund = krx.get_market_fundamental(start_str, end_str, ticker)
-
-            if ohlcv.empty:
-                continue
-
-            df = ohlcv.join(cap[["시가총액"]], how="left").join(
-                fund[["PER", "PBR", "DIV"]], how="left"
-            )
-
-            for d, r in df.iterrows():
-                close = r.get("종가")
-                if pd.isna(close):
-                    continue
-                rows.append((
-                    sid,
-                    d.date() if hasattr(d, "date") else d,
-                    _safe_float(r.get("시가")),
-                    _safe_float(r.get("고가")),
-                    _safe_float(r.get("저가")),
-                    float(close),
-                    _safe_int(r.get("거래량")),
-                    _safe_float(r.get("시가총액")),
-                    _safe_float(r.get("PER")),
-                    _safe_float(r.get("PBR")),
-                    _safe_float(r.get("DIV")),
-                ))
         except Exception as e:
-            print(f"[warn] KOSPI {ticker} 조회 실패: {e}")
+            print(f"[warn] KOSPI {ticker} OHLCV 실패: {e}")
+            continue
+        if ohlcv is None or ohlcv.empty:
+            continue
+
+        df = ohlcv.copy()
+
+        # 2) 시총 — 실패해도 무시 (NULL 채움)
+        try:
+            cap = krx.get_market_cap(start_str, end_str, ticker)
+            if cap is not None and not cap.empty and "시가총액" in cap.columns:
+                df = df.join(cap[["시가총액"]], how="left")
+        except Exception as e:
+            print(f"[warn] KOSPI {ticker} 시총 실패: {e}")
+
+        # 3) 펀더멘털 — REIT/외국주는 데이터 없음. 실패해도 무시
+        try:
+            fund = krx.get_market_fundamental(start_str, end_str, ticker)
+            if fund is not None and not fund.empty:
+                avail = [c for c in ("PER", "PBR", "DIV") if c in fund.columns]
+                if avail:
+                    df = df.join(fund[avail], how="left")
+        except Exception as e:
+            # REIT/외국주 등은 흔한 케이스라 로그 줄임
+            pass
+
+        for d, r in df.iterrows():
+            close = r.get("종가")
+            if pd.isna(close):
+                continue
+            rows.append((
+                sid,
+                d.date() if hasattr(d, "date") else d,
+                _safe_float(r.get("시가")),
+                _safe_float(r.get("고가")),
+                _safe_float(r.get("저가")),
+                float(close),
+                _safe_int(r.get("거래량")),
+                _safe_float(r.get("시가총액")),
+                _safe_float(r.get("PER")),
+                _safe_float(r.get("PBR")),
+                _safe_float(r.get("DIV")),
+            ))
 
         if i % 20 == 0:
             print(f"  KOSPI 진행 {i}/{len(id_map)} ...")
